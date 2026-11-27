@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Project 4 - Static website hosted on S3 (public read for the demo only).
+  Do not store confidential data in this bucket.
+
+Parameters:
+  BucketPrefix:
+    Type: String
+    Default: announce-site
+    Description: Lowercase prefix for the bucket name (account ID and region are appended for uniqueness).
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{1,20}[a-z0-9]$"
+    ConstraintDescription: 3-22 characters; lowercase letters, numbers and hyphens only.
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, test]
+    Description: Environment label used in the bucket name and tags.
+  StudentName:
+    Type: String
+    Default: student
+    Description: Your name or ID for the Student tag.
+
+Resources:
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketName: !Sub "${BucketPrefix}-${EnvironmentName}-${AWS::AccountId}-${AWS::Region}"
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: error.html
+      # Allow a PUBLIC BUCKET POLICY only (needed for an S3 website endpoint); keep ACLs blocked.
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: Project
+          Value: cfn-static-website
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Student
+          Value: !Ref StudentName
+
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadForWebsite
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject          # read objects only - no list, no write
+            Resource: !Sub "${WebsiteBucket.Arn}/*"
+
+Outputs:
+  BucketName:
+    Description: Name of the website bucket (use it for `aws s3 cp` and cleanup).
+    Value: !Ref WebsiteBucket
+  WebsiteURL:
+    Description: S3 website endpoint (HTTP only).
+    Value: !GetAtt WebsiteBucket.WebsiteURL
+  BucketArn:
+    Description: ARN of the website bucket.
+    Value: !GetAtt WebsiteBucket.Arn

@@ -1,0 +1,19 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: create a vpc
+
+Resources: 
+  myVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      Tags:
+        - Key: keyname
+          Value: myVPC
+  
+
+Outputs:
+  OutputmyVpc:
+    Description: Output my Vpc result
+    Value: 
+      Ref: myVPC

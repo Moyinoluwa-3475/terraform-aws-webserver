@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Project 5 - VPC, public subnet and an EC2 web server managed as one CloudFormation stack.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, test]
+    Description: Environment label used in names and tags.
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small, t2.micro]
+    Description: Low-cost EC2 instance type (use a Free Tier-eligible type for your account/region).
+  AllowedHttpCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: Source CIDR allowed to reach HTTP (port 80). Default is open to the internet for a public demo page; use your own IP as /32, e.g. 203.0.113.25/32, to lock it down.
+    AllowedPattern: "^(\\d{1,3}\\.){3}\\d{1,3}/\\d{1,2}$"
+    ConstraintDescription: Must be an IPv4 CIDR such as 203.0.113.25/32.
+  AllowedSshCidr:
+    Type: String
+    Default: ""
+    Description: Optional - your own IP as /32 for SSH. Leave empty for no SSH rule. Never use 0.0.0.0/0.
+    AllowedPattern: "^$|^(\\d{1,3}\\.){3}\\d{1,3}/\\d{1,2}$"
+    ConstraintDescription: Leave empty or enter an IPv4 CIDR.
+  StudentName:
+    Type: String
+    Default: student
+    Description: Your name or ID for the Student tag.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Current Amazon Linux 2023 AMI (resolved from a public SSM parameter).
+  VpcCidr:
+    Type: String
+    Default: 10.50.0.0/16
+  PublicSubnetCidr:
+    Type: String
+    Default: 10.50.1.0/24
+
+Conditions:
+  HasSshCidr: !Not [!Equals [!Ref AllowedSshCidr, ""]]
+
+Resources:
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvironmentName}-vpc" }
+        - { Key: Project, Value: cfn-vpc-ec2 }
+        - { Key: Environment, Value: !Ref EnvironmentName }
+        - { Key: Student, Value: !Ref StudentName }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvironmentName}-igw" }
+        - { Key: Project, Value: cfn-vpc-ec2 }
+        - { Key: Environment, Value: !Ref EnvironmentName }
+        - { Key: Student, Value: !Ref StudentName }
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnetCidr
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvironmentName}-public-subnet" }
+        - { Key: Project, Value: cfn-vpc-ec2 }
+        - { Key: Environment, Value: !Ref EnvironmentName }
+        - { Key: Student, Value: !Ref StudentName }
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvironmentName}-public-rt" }
+        - { Key: Project, Value: cfn-vpc-ec2 }
+        - { Key: Environment, Value: !Ref EnvironmentName }
+        - { Key: Student, Value: !Ref StudentName }
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment            # route needs the IGW attached to the VPC first
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTP from an approved CIDR (SSH optional, approved IP only)
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - Description: HTTP from approved source range
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref AllowedHttpCidr
+        - !If
+          - HasSshCidr
+          - Description: SSH from my approved IP only
+            IpProtocol: tcp
+            FromPort: 22
+            ToPort: 22
+            CidrIp: !Ref AllowedSshCidr
+          - !Ref AWS::NoValue
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvironmentName}-web-sg" }
+        - { Key: Project, Value: cfn-vpc-ec2 }
+        - { Key: Environment, Value: !Ref EnvironmentName }
+        - { Key: Student, Value: !Ref StudentName }
+
+  WebServer:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute                 # instance needs internet access to install packages
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref WebSecurityGroup
+      MetadataOptions:
+        HttpTokens: required                # IMDSv2 only
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 8
+            VolumeType: gp3
+            Encrypted: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          dnf install -y httpd
+          systemctl enable --now httpd
+          cat > /var/www/html/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html lang="en">
+            <head><meta charset="utf-8"><title>${AWS::StackName}</title></head>
+            <body>
+              <h1>CloudFormation web server</h1>
+              <p>Stack: ${AWS::StackName}</p>
+              <p>Environment: ${EnvironmentName}</p>
+            </body>
+          </html>
+          HTML
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvironmentName}-web" }
+        - { Key: Project, Value: cfn-vpc-ec2 }
+        - { Key: Environment, Value: !Ref EnvironmentName }
+        - { Key: Student, Value: !Ref StudentName }
+
+Outputs:
+  InstanceId:
+    Description: EC2 instance ID.
+    Value: !Ref WebServer
+  PublicIp:
+    Description: Public IPv4 address of the web server.
+    Value: !GetAtt WebServer.PublicIp
+  PublicDnsName:
+    Description: Public DNS name of the web server.
+    Value: !GetAtt WebServer.PublicDnsName

@@ -1,0 +1,51 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Launch an EC2 instance with an SSH security group
+
+Parameters:
+  SSHLocation:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: IP range allowed to SSH in (use your own IP, e.g. 102.89.1.1/32)
+
+Resources:
+  MySecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow SSH access
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SSHLocation
+      Tags:
+        - Key: Name
+          Value: my-ssh-sg
+
+  myEC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      KeyName: "mylinuxkey"
+      DisableApiTermination: false
+      ImageId: "ami-0d27e0fb3bac4d724"
+      InstanceType: "t3.micro"
+      Monitoring: false
+      SecurityGroupIds:
+        - !GetAtt MySecurityGroup.GroupId
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash -ex
+          yum update -y
+      Tags:
+        - Key: Name
+          Value: my-ec2-instance
+
+Outputs:
+  InstanceId:
+    Description: ID of the EC2 instance
+    Value: !Ref myEC2Instance
+  PublicIp:
+    Description: Public IP address of the instance
+    Value: !GetAtt myEC2Instance.PublicIp
+  SecurityGroupId:
+    Description: ID of the security group
+    Value: !GetAtt MySecurityGroup.GroupId

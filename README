@@ -1,0 +1,208 @@
+# terraform-aws-webserver
+
+A secure, highly available web tier on AWS, provisioned entirely with Terraform.
+
+- **Public Application Load Balancer** in public subnets across two Availability Zones
+- **EC2 web servers in private subnets**, launched by an **Auto Scaling Group** (min 1, desired 1, max 3)
+- **CPU-based scaling:** scale out above 80% average CPU, scale in below 60%
+- **IAM role + instance profile** that can read objects from a private S3 bucket and do nothing else
+- **User-data bootstrap** installs Apache and serves `index.html`
+- **Container workflow** for Amazon ECR or Docker Hub (build, push, pull, smoke test)
+
+![Architecture](docs/architecture.png)
+
+## Repository layout
+
+```
+terraform-aws-webserver/
+├── versions.tf               # Terraform and provider constraints
+├── providers.tf              # AWS provider and region
+├── variables.tf              # Configurable inputs
+├── main.tf                   # VPC, subnets, routing, NAT, S3, ALB, launch template, ASG
+├── security-groups.tf        # ALB and EC2 security groups
+├── iam.tf                    # EC2 role, instance profile, S3 policy
+├── scaling.tf                # ASG policies and CloudWatch alarms
+├── ecr.tf                    # Optional ECR repository
+├── outputs.tf                # ALB DNS name, bucket, ASG details
+├── user_data.sh              # Web server bootstrap
+├── index.html                # Application landing page
+├── Dockerfile                # Container image of the same page
+├── scripts/
+│   ├── push-ecr.sh           # Build, push, pull, smoke test (ECR)
+│   ├── push-dockerhub.sh     # Build, push, pull, smoke test (Docker Hub)
+│   └── validate.sh           # Acceptance checks after apply
+├── docs/architecture.png     # Diagram (source: architecture.mmd)
+└── terraform.tfvars.example  # Safe example values
+```
+
+## 1. Prerequisites
+
+- Terraform **0.13 or later** (tested syntax-wise with the 1.x line; the AWS provider is pinned to `~> 5.0`)
+- AWS CLI v2, Git, Docker (for the container step)
+- An AWS account and an IAM identity allowed to create VPC, EC2, ELB, Auto Scaling, IAM, S3, CloudWatch and ECR resources
+
+## 2. Configure AWS credentials
+
+Use an approved role or profile. Never put keys in this repository.
+
+```bash
+aws configure                 # or: export AWS_PROFILE=my-profile
+aws sts get-caller-identity   # confirm you are in the right account
+```
+
+## 3. Deploy
+
+```bash
+git clone <PUBLIC_REPOSITORY_URL>
+cd terraform-aws-webserver
+cp terraform.tfvars.example terraform.tfvars   # optional, edit as needed
+
+terraform init
+terraform fmt -check
+terraform validate
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+When apply finishes, note the outputs:
+
+```bash
+terraform output alb_url
+terraform output s3_bucket_name
+terraform output asg_name
+```
+
+Instances need about 2 to 3 minutes to boot, install Apache and pass health checks. Then open `alb_url` in a browser. You should see **Hello World from AWS!**, with the serving instance ID and Availability Zone.
+
+## 4. Key design decisions
+
+| Area | Decision |
+|---|---|
+| Network | 2 public + 2 private subnets in 2 AZs. Private subnets route outbound through a NAT Gateway (single by default, one per AZ with `single_nat_gateway = false`). |
+| Access | Only the ALB accepts internet traffic. The EC2 security group allows port 80 **only from the ALB security group**. No SSH rule and no public IPs. |
+| IAM | Role limited to `s3:GetObject` on `arn:aws:s3:::<bucket>/assets/*`. No access keys anywhere. |
+| S3 | Public access fully blocked, AES-256 encryption, versioning on. A sample object `assets/welcome.txt` is created for the read test. |
+| Instances | Amazon Linux 2023, IMDSv2 required, encrypted gp3 volume, detailed (1-minute) monitoring. |
+| Health | ASG uses ELB health checks. Unhealthy instances are replaced automatically. |
+| Scaling | Simple-scaling policies driven by CloudWatch alarms on **Average CPUUtilization** for the ASG. A 300 s cooldown and a slower scale-in alarm (6 periods vs 2) prevent oscillation. |
+| Optional access | `enable_ssm = true` attaches the SSM core policy so you can use Session Manager instead of SSH. |
+
+## 5. Validation and acceptance tests
+
+Run the quick checks:
+
+```bash
+./scripts/validate.sh
+```
+
+| Test | How to verify |
+|---|---|
+| Availability | `aws elbv2 describe-target-health --target-group-arn $(terraform output -raw target_group_arn)` shows `healthy`. |
+| Private access | `validate.sh` step 2 shows `None` for the public IP. `curl http://<instance-private-ip>` from the internet is impossible. |
+| Web delivery | `curl $(terraform output -raw alb_url)` returns the page. |
+| S3 permission | See below. |
+| Scale-out / in | See below. |
+| Capacity bounds | `aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names $(terraform output -raw asg_name)` shows min 1, max 3. The ASG refuses to go outside these bounds. |
+| Container workflow | See section 7. |
+
+### S3 read test (allowed vs denied)
+
+Redeploy with Session Manager enabled, then open a shell on an instance:
+
+```bash
+terraform apply -var enable_ssm=true
+aws ssm start-session --target <instance-id>      # get the ID from validate.sh
+```
+
+Inside the session:
+
+```bash
+BUCKET=<s3_bucket_name>
+aws s3 cp s3://$BUCKET/assets/welcome.txt -       # ALLOWED: prints the file
+aws s3 ls s3://$BUCKET/                           # DENIED: AccessDenied (no ListBucket)
+aws s3 cp /etc/hostname s3://$BUCKET/x.txt        # DENIED: AccessDenied (read-only)
+```
+
+### Scale-out and scale-in test
+
+With `enable_ssm=true`, generate CPU load on the instance:
+
+```bash
+sudo dnf install -y stress-ng
+stress-ng --cpu 0 --timeout 900s       # all vCPUs at 100% for 15 minutes
+```
+
+Watch the result from your own machine:
+
+```bash
+watch -n 30 'aws autoscaling describe-auto-scaling-groups \
+  --auto-scaling-group-names $(terraform output -raw asg_name) \
+  --query "AutoScalingGroups[0].[DesiredCapacity,length(Instances)]"'
+```
+
+- After about 2 minutes above 80%, `cpu-high` fires and capacity goes **1 → 2**, then **→ 3** after the cooldown if load stays high. It never exceeds 3.
+- When `stress-ng` ends, CPU drops below 60% and `cpu-low` fires after about 6 minutes. Capacity steps back down, **never below 1**.
+
+If you only need to prove the wiring and cannot generate load, force the alarm state:
+
+```bash
+aws cloudwatch set-alarm-state --alarm-name startup-web-cpu-high \
+  --state-value ALARM --state-reason "manual test"
+```
+
+## 6. Security notes
+
+- State files, keys and `terraform.tfvars` are excluded by `.gitignore`. Use a remote backend (S3 + DynamoDB lock) for team use.
+- The ALB serves plain HTTP on port 80, as the brief requires. For production, add an ACM certificate, an HTTPS listener on 443 and redirect port 80 to it.
+- `force_destroy` on the bucket and ECR repository makes teardown easy for a test environment. Remove it for real data.
+- Egress from instances is limited to HTTPS (443) through the NAT Gateway.
+
+## 7. Container image: ECR or Docker Hub
+
+Both are documented. They are different registries, so pick one (or run both).
+
+### Option A: Amazon ECR
+
+The repository is created by Terraform (`create_ecr_repository = true`).
+
+```bash
+./scripts/push-ecr.sh 1.0
+```
+
+What it does: log in with `aws ecr get-login-password`, build, tag, push, remove the local copy, **pull** from ECR, run it on port 8081 and `curl` it for a smoke test. The final line prints the image URI, for example `123456789012.dkr.ecr.us-east-1.amazonaws.com/startup-web-web:1.0`.
+
+### Option B: Docker Hub
+
+```bash
+DOCKERHUB_USER=myuser ./scripts/push-dockerhub.sh 1.0
+```
+
+Same flow, using `docker login`, then `docker push` and `docker pull` on `docker.io/myuser/startup-web:1.0`.
+
+### Using the image on the EC2 web tier (optional)
+
+The deployed fleet serves the page with Apache installed by `user_data.sh`. To run the container instead, replace the Apache steps in `user_data.sh` with:
+
+```bash
+dnf install -y docker && systemctl enable --now docker
+aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <registry>
+docker run -d --restart always -p 80:80 <ecr-repo-url>:1.0
+```
+
+and add `ecr:GetAuthorizationToken`, `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` to the instance role in `iam.tf`.
+
+## 8. Clean up
+
+```bash
+terraform destroy
+```
+
+This removes every resource, including the NAT Gateway and ALB, which are the main sources of ongoing cost. Confirm with `terraform state list` (should be empty) and check the AWS console for leftovers.
+
+## 9. Submission details
+
+| Item | Value |
+|---|---|
+| Git repository URL | `<PUBLIC_GIT_REPOSITORY_URL>` |
+| Container image URL | `<ECR_OR_DOCKERHUB_IMAGE_URI>` |
+| ALB application URL | `<ALB_DNS_NAME>` |

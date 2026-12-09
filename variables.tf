@@ -168,26 +168,152 @@
 
 #  JENKINS
 
+# variable "aws_region" {
+#   description = "AWS region to deploy into"
+#   type        = string
+#   default     = "us-east-1"
+# }
+
+# variable "instance_type" {
+#   description = "EC2 instance type (Jenkins needs ~2GB RAM, so avoid t2.micro)"
+#   type        = string
+#   default     = "t3.small"
+# }
+
+# variable "key_pair_name" {
+#   description = "Name for the new EC2 key pair Terraform will create"
+#   type        = string
+#   default     = "mylinuxkey-tf"
+# }
+
+# variable "instance_name" {
+#   description = "Name tag for the instance"
+#   type        = string
+#   default     = "jenkins-practice"
+# }
+
+# DEVOPS
+
 variable "aws_region" {
-  description = "AWS region to deploy into"
+  description = "AWS region to deploy into."
   type        = string
   default     = "us-east-1"
 }
 
+variable "project_name" {
+  description = "Name prefix applied to all resources."
+  type        = string
+  default     = "startup-web"
+}
+
+variable "environment" {
+  description = "Environment label used in tags."
+  type        = string
+  default     = "dev"
+}
+
+# ---------- Networking ----------
+variable "vpc_cidr" {
+  description = "CIDR block for the VPC."
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "public_subnet_cidrs" {
+  description = "CIDRs for the public subnets (ALB, NAT). One per Availability Zone, at least two."
+  type        = list(string)
+  default     = ["10.0.1.0/24", "10.0.2.0/24"]
+}
+
+variable "private_subnet_cidrs" {
+  description = "CIDRs for the private subnets (EC2 instances). One per Availability Zone, at least two."
+  type        = list(string)
+  default     = ["10.0.11.0/24", "10.0.12.0/24"]
+}
+
+variable "single_nat_gateway" {
+  description = "true = one shared NAT Gateway (cheaper); false = one NAT Gateway per AZ (highly available)."
+  type        = bool
+  default     = true
+}
+
+variable "alb_ingress_cidrs" {
+  description = "CIDR blocks allowed to reach the ALB on port 80."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+# ---------- Compute ----------
 variable "instance_type" {
-  description = "EC2 instance type (Jenkins needs ~2GB RAM, so avoid t2.micro)"
+  description = "EC2 instance type for the web servers."
   type        = string
-  default     = "t3.small"
+  default     = "t3.micro"
 }
 
-variable "key_pair_name" {
-  description = "Name for the new EC2 key pair Terraform will create"
-  type        = string
-  default     = "mylinuxkey-tf"
+variable "enable_ssm" {
+  description = "Attach AmazonSSMManagedInstanceCore so instances can be reached with Session Manager (no SSH, no open ports). Needed for the CPU load test."
+  type        = bool
+  default     = false
 }
 
-variable "instance_name" {
-  description = "Name tag for the instance"
+# ---------- Auto Scaling ----------
+variable "asg_min_size" {
+  description = "Minimum number of instances."
+  type        = number
+  default     = 1
+}
+
+variable "asg_desired_capacity" {
+  description = "Initial desired number of instances."
+  type        = number
+  default     = 1
+}
+
+variable "asg_max_size" {
+  description = "Maximum number of instances."
+  type        = number
+  default     = 3
+}
+
+variable "scale_out_cpu_threshold" {
+  description = "Scale out when average ASG CPU is greater than this percentage."
+  type        = number
+  default     = 80
+}
+
+variable "scale_in_cpu_threshold" {
+  description = "Scale in when average ASG CPU is lower than this percentage."
+  type        = number
+  default     = 60
+}
+
+variable "scale_cooldown_seconds" {
+  description = "Cooldown after a scaling action, to avoid oscillation."
+  type        = number
+  default     = 300
+}
+
+variable "alarm_period_seconds" {
+  description = "CloudWatch alarm period (EC2 basic monitoring publishes every 5 minutes; detailed monitoring is enabled below, so 60 works)."
+  type        = number
+  default     = 60
+}
+
+variable "alarm_evaluation_periods" {
+  description = "Consecutive periods the threshold must be breached before the alarm fires."
+  type        = number
+  default     = 2
+}
+
+# ---------- S3 / container registry ----------
+variable "bucket_name_prefix" {
+  description = "Prefix for the S3 bucket. AWS appends a unique suffix, so the name never collides globally."
   type        = string
-  default     = "jenkins-practice"
+  default     = "startup-web-assets-"
+}
+
+variable "create_ecr_repository" {
+  description = "Also create an Amazon ECR repository for the container image workflow."
+  type        = bool
+  default     = true
 }

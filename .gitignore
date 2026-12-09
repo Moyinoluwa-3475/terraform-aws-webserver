@@ -2,3 +2,10 @@
 *.tfstate
 *.tfstate.backup
 tfplan
+*.tfvars
+!terraform.tfvars.example
+*.pem
+*.key
+.terraformrc
+terraform.rc
+crash.log
